@@ -55,11 +55,13 @@ async function warmShellAndEntry() {
 
 self.addEventListener('install', (event) => {
     console.log('EMC SW: Installing ' + CACHE_VERSION);
+    // Ask to take over as soon as this version finishes installing. Called before the async warm-up so a page that
+    // reloads mid-install (the old worker's update listener does exactly that) cannot leave the new worker waiting.
+    self.skipWaiting();
     event.waitUntil(
         caches.open(RUNTIME_CACHE)
             .then((cache) => Promise.all(PRECACHE_FILES.map((url) => cache.add(url).catch(() => undefined))))
             .then(() => warmShellAndEntry().catch(() => undefined))
-            .then(() => self.skipWaiting())
     );
 });
 

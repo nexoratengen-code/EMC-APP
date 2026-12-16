@@ -120,7 +120,10 @@ if (fs.existsSync(indexPath)) {
         navigator.serviceWorker.register('/sw.js')
           .then(function(registration) {
             console.log('Service Worker registered successfully:', registration.scope);
-            
+
+            // Ask the browser to check for a new worker on every open, instead of waiting for its own throttle.
+            registration.update().catch(function() {});
+
             // Check for updates
             registration.addEventListener('updatefound', function() {
               const newWorker = registration.installing;

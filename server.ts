@@ -142,10 +142,13 @@ async function serveStatic(request: Request): Promise<Response> {
           break;
       }
 
+      // The service worker script must never be cached by HTTP: a long max-age here keeps an old worker in place and
+      // stops a new deployment from being discovered (the hashed bundles keep the long cache).
+      const isServiceWorker = path.basename(filePath) === 'sw.js';
       return new Response(file, {
         headers: {
           'Content-Type': contentType,
-          'Cache-Control': ext === '.html' ? 'no-cache, no-store, must-revalidate' : 'public, max-age=31536000',
+          'Cache-Control': (ext === '.html' || isServiceWorker) ? 'no-cache, no-store, must-revalidate' : 'public, max-age=31536000',
         },
       });
     }
