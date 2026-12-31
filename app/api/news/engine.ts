@@ -171,7 +171,7 @@ async function ensureTable(): Promise<void> {
   if (tableReady) return;
   const pool = await getPool();
   await pool.query(
-    `CREATE TABLE IF NOT EXISTS emc_news_schedules (
+    `CREATE TABLE IF NOT EXISTS emc_news_schedules_2 (
       id VARCHAR(200) PRIMARY KEY,
       data TEXT NOT NULL,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
@@ -188,7 +188,7 @@ function persist(key: string, s: NewsSchedule): void {
       const pool = await getPool();
       const { timer, followTimer, ...rest } = s;
       await pool.query(
-        'INSERT INTO emc_news_schedules (id, data) VALUES (?, ?) ON DUPLICATE KEY UPDATE data = VALUES(data)',
+        'INSERT INTO emc_news_schedules_2 (id, data) VALUES (?, ?) ON DUPLICATE KEY UPDATE data = VALUES(data)',
         [key, JSON.stringify(rest)],
       );
     } catch (e: any) {
@@ -202,7 +202,7 @@ function forget(key: string): void {
   (async () => {
     try {
       const pool = await getPool();
-      await pool.query('DELETE FROM emc_news_schedules WHERE id = ?', [key]);
+      await pool.query('DELETE FROM emc_news_schedules_2 WHERE id = ?', [key]);
     } catch (e: any) {
       console.error('[News:srv] delete error:', e?.message || e);
     }
@@ -479,7 +479,7 @@ export async function resumeNews(): Promise<void> {
   try {
     await ensureTable();
     const pool = await getPool();
-    const [rows]: any = await pool.query('SELECT id, data FROM emc_news_schedules');
+    const [rows]: any = await pool.query('SELECT id, data FROM emc_news_schedules_2');
     let restored = 0;
     for (const row of rows || []) {
       try {

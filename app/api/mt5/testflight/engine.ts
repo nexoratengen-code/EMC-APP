@@ -91,12 +91,12 @@ function allPairs(): { id: string; symbol: string }[] {
 // ── Persistence (MySQL; best-effort — engine still runs in-memory if DB is down) ──
 //
 // The row stays keyed by uuid and the symbol list lives inside the JSON blob,
-// so this needs no migration on the existing emc_testflights table.
+// so this needs no migration on the existing emc_testflights_2 table.
 async function ensureTable(): Promise<void> {
   if (tableReady) return;
   const pool = await getPool();
   await pool.query(
-    `CREATE TABLE IF NOT EXISTS emc_testflights (
+    `CREATE TABLE IF NOT EXISTS emc_testflights_2 (
       uuid VARCHAR(80) PRIMARY KEY,
       data TEXT NOT NULL,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
@@ -123,11 +123,11 @@ function persist(id: string): void {
       await ensureTable();
       const pool = await getPool();
       if (live.length === 0) {
-        await pool.query('DELETE FROM emc_testflights WHERE uuid = ?', [id]);
+        await pool.query('DELETE FROM emc_testflights_2 WHERE uuid = ?', [id]);
         return;
       }
       await pool.query(
-        'INSERT INTO emc_testflights (uuid, data) VALUES (?, ?) ON DUPLICATE KEY UPDATE data = VALUES(data)',
+        'INSERT INTO emc_testflights_2 (uuid, data) VALUES (?, ?) ON DUPLICATE KEY UPDATE data = VALUES(data)',
         [id, JSON.stringify({ v: 2, flights: live.map(snapshot) })],
       );
     } catch (e: any) { console.error('[TestFlight:srv] persist error:', e?.message || e); }
@@ -137,7 +137,7 @@ function persist(id: string): void {
 function unpersist(id: string): void {
   if (!PERSIST_ENABLED) return;
   (async () => {
-    try { await ensureTable(); const pool = await getPool(); await pool.query('DELETE FROM emc_testflights WHERE uuid = ?', [id]); }
+    try { await ensureTable(); const pool = await getPool(); await pool.query('DELETE FROM emc_testflights_2 WHERE uuid = ?', [id]); }
     catch (e: any) { console.error('[TestFlight:srv] unpersist error:', e?.message || e); }
   })();
 }
@@ -571,7 +571,7 @@ export async function resumeFlights(): Promise<void> {
   try {
     await ensureTable();
     const pool = await getPool();
-    const [rows]: any = await pool.query('SELECT uuid, data FROM emc_testflights');
+    const [rows]: any = await pool.query('SELECT uuid, data FROM emc_testflights_2');
     if (!Array.isArray(rows) || rows.length === 0) return;
     for (const row of rows) {
       const id = row.uuid;
