@@ -1,5 +1,6 @@
 // News trade scheduling: arm, list, cancel.
 import { scheduleNews, cancelNews, listNews } from '../engine';
+import { memberEmail } from '@/server-routes/member-gate';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -60,6 +61,7 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const { key, schedule } = scheduleNews({
+    owner: memberEmail(request),
     uuid,
     eventId,
     eventTitle: String(body?.event_title ?? 'Event'),

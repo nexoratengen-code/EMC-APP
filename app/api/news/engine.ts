@@ -10,10 +10,13 @@
 // server sharing production MySQL cannot reload and fire real schedules.
 import { orderSend, getQuote, getAccountSummary } from '@/services/api2trade';
 import { getPool } from '@/app/api/_db';
+import { planEnded } from '@/server-routes/member-gate';
 
 export type NewsDirection = 'Buy' | 'Sell';
 
 export interface NewsSchedule {
+  /** Email of the member who armed it. It fires only while their plan runs. */
+  owner: string;
   /** Api2Trade session id (the connected account). */
   uuid: string;
   eventId: string;
@@ -64,6 +67,9 @@ export interface NewsSchedule {
  * +90s. Waiting lets the initial spike resolve into a direction worth adding to.
  */
 const FOLLOW_MS = 90_000;
+
+/** Longest a fire waits on the plan check. A news entry cannot sit behind a slow website. */
+const PLAN_CHECK_MS = 2_500;
 
 /** Test flights compress this; a real release should not go below a few seconds. */
 const MIN_FOLLOW_MS = 1_000;
@@ -225,7 +231,17 @@ async function fire(key: string): Promise<void> {
   // The session has been idle since this was armed, possibly for hours with
   // the app shut. Establish it is still there first: a dead session should
   // read as a dead session, not as a batch of unexplained rejections.
-  if (!(await sessionAlive(s.uuid))) {
+  const [ended, alive] = await Promise.all([planEnded(s.owner, PLAN_CHECK_MS), sessionAlive(s.uuid)]);
+  if (schedules.get(key) !== s || s.status !== 'armed') return;
+  if (ended) {
+    s.status = 'failed';
+    s.timer = null;
+    s.message = 'Not opened: your plan has ended';
+    console.log(`[News:srv] ${key} NOT FIRED, the member's plan is over`);
+    persist(key, s);
+    return;
+  }
+  if (!alive) {
     s.status = 'failed';
     s.timer = null;
     s.message = 'MT5 session expired while waiting — reconnect the account and arm it again';
@@ -347,6 +363,12 @@ async function followUp(key: string): Promise<void> {
   if (!s || s.status !== 'fired' || s.refPrice === null) return;
   s.followTimer = null;
 
+  if (await planEnded(s.owner, PLAN_CHECK_MS)) {
+    s.message += ' · follow-up skipped, plan ended';
+    persist(key, s);
+    return;
+  }
+
   const q = await midPrice(s.uuid, s.symbol);
   if (q === null) {
     s.message += ' · follow-up skipped, no quote';
@@ -391,6 +413,7 @@ function arm(key: string, s: NewsSchedule): void {
 
 // ── Public API ──
 export function scheduleNews(params: {
+  owner: string;
   uuid: string;
   eventId: string;
   eventTitle: string;
@@ -401,7 +424,7 @@ export function scheduleNews(params: {
   leadSeconds: number;
   eventAt: number;
   followSeconds?: number;
-}): { key: string; schedule: Omit<NewsSchedule, 'timer' | 'followTimer'> } {
+}): { key: string; schedule: Omit<NewsSchedule, 'timer' | 'followTimer' | 'owner'> } {
   const key = scheduleKey(params.uuid, params.eventId, params.symbol);
 
   // Re-arming the same event+symbol replaces the old one rather than stacking.
@@ -440,7 +463,7 @@ export function scheduleNews(params: {
     `${s.leadSeconds}s before "${s.eventTitle}" (fires in ~${mins}m)`,
   );
 
-  const { timer, followTimer, ...rest } = s;
+  const { timer, followTimer, owner, ...rest } = s;
   return { key, schedule: rest };
 }
 
@@ -461,11 +484,11 @@ export function cancelNews(uuid: string, eventId: string, symbol: string): boole
 }
 
 /** Everything armed or recently resolved for one account. */
-export function listNews(uuid: string): Omit<NewsSchedule, 'timer' | 'followTimer'>[] {
-  const out: Omit<NewsSchedule, 'timer' | 'followTimer'>[] = [];
+export function listNews(uuid: string): Omit<NewsSchedule, 'timer' | 'followTimer' | 'owner'>[] {
+  const out: Omit<NewsSchedule, 'timer' | 'followTimer' | 'owner'>[] = [];
   for (const [, s] of schedules) {
     if (s.uuid !== uuid) continue;
-    const { timer, followTimer, ...rest } = s;
+    const { timer, followTimer, owner, ...rest } = s;
     out.push(rest);
   }
   return out.sort((a, b) => a.fireAt - b.fireAt);
@@ -485,6 +508,19 @@ export async function resumeNews(): Promise<void> {
       try {
         const parsed = JSON.parse(row.data);
         if (parsed.status !== 'armed') continue;
+        // Armed before schedules recorded their owner: no plan to check.
+        if (!parsed.owner) {
+          const unowned: NewsSchedule = {
+            ...parsed,
+            timer: null,
+            followTimer: null,
+            status: 'failed',
+            message: 'Not opened: please arm this trade again',
+          };
+          schedules.set(row.id, unowned);
+          persist(row.id, unowned);
+          continue;
+        }
         // A moment that passed while the server was down. Inside the grace
         // window the move is still the same one, so take it. Beyond that,
         // record it as MISSED rather than deleting it: a schedule that

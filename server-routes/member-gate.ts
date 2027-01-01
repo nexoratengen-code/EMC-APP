@@ -46,9 +46,9 @@ function credentials(request: Request): { email: string; session: string } | nul
 }
 
 /** EMC's verdict, or null when the website did not answer. */
-async function askEmc(email: string, session: string): Promise<{ ok: boolean; reason: string } | null> {
+async function askEmc(email: string, session: string, timeoutMs = TIMEOUT_MS): Promise<{ ok: boolean; reason: string } | null> {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(`${AUTH_BASE}/api/auth/session/`, {
       method: 'POST',
@@ -66,6 +66,23 @@ async function askEmc(email: string, session: string): Promise<{ ok: boolean; re
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** The signed-in member behind a request memberGate let through, or '' if there is none. */
+export function memberEmail(request: Request): string {
+  return credentials(request)?.email ?? '';
+}
+
+/**
+ * True only when EMC's website says this member's plan has ended or the member
+ * is gone. For work the server does on its own (robots, news trades), where
+ * there is no request for memberGate to refuse. The website judges the account
+ * before the session, so an all-zero session gets the account's answer.
+ * No answer is not a yes: a website outage never stops a paying member.
+ */
+export async function planEnded(email: string, timeoutMs = TIMEOUT_MS): Promise<boolean> {
+  const answer = await askEmc(email, '0'.repeat(64), timeoutMs);
+  return answer?.ok === false && (answer.reason === 'unpaid' || answer.reason === 'not_found');
 }
 
 /** null = let the request through; a Response = refuse with it. */
