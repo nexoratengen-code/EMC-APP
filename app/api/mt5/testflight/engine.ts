@@ -19,11 +19,14 @@
 import { orderSend, orderClose, getOpenOrders, getSymbolParams } from '@/services/api2trade';
 import { getPool } from '@/app/api/_db';
 import { sizingFor, stopPrice, targetPrice, type Sizing } from './protection';
+import { planEnded } from '@/server-routes/member-gate';
 
 type Leg = 'Buy' | 'Sell';
 type Phase = 'opening' | 'holding';
 
 interface Flight {
+  /** Email of the member who pressed start. The robot trades only while their plan runs. */
+  owner: string;
   symbol: string;
   volume: number;
   count: number;
@@ -107,7 +110,7 @@ async function ensureTable(): Promise<void> {
 
 function snapshot(f: Flight) {
   return {
-    symbol: f.symbol, volume: f.volume, count: f.count, intervalMs: f.intervalMs,
+    owner: f.owner, symbol: f.symbol, volume: f.volume, count: f.count, intervalMs: f.intervalMs,
     comment: f.comment, dir: f.dir, phase: f.phase, nextActionAt: f.nextActionAt,
     tickets: f.tickets, legCount: f.legCount, startedAt: f.startedAt,
     slAtrMult: f.slAtrMult, tpAtrMult: f.tpAtrMult,
@@ -354,6 +357,18 @@ async function tickFlight(id: string, symbol: string): Promise<void> {
       return;
     }
 
+    // A plan that has ended places nothing more. Trades already on are left to
+    // their own stop and target, which is why this sits after the empty check.
+    const ended = await planEnded(f.owner);
+    if (flights.get(id)?.get(symbol) !== f || !f.active) return;
+    if (ended) {
+      await stopSymbol(id, symbol, false);
+      persist(id);
+      maybeStopTimers();
+      console.log(`[TestFlight:srv] ${id} ${symbol} ENDED, the member's plan is over. No new trades`);
+      return;
+    }
+
     // Account is empty. Every order must carry a stop, so no sizing means no
     // trade — the same fail-closed rule.
     const sizing = await sizingFor(id, f.symbol);
@@ -399,7 +414,7 @@ function ensureMaster(): void {
  * same account keep going untouched.
  */
 export async function startTestFlight(params: {
-  id: string; symbol: string; volume: number; count: number; intervalMs: number; comment?: string;
+  owner: string; id: string; symbol: string; volume: number; count: number; intervalMs: number; comment?: string;
   /** Stop distance x ATR. Defaults to 1.5. Set to 0 only if you mean it. */
   slAtrMult?: number;
   /** Target distance x ATR. Defaults to 3.0, i.e. twice the stop. 0 disables. */
@@ -430,6 +445,7 @@ export async function startTestFlight(params: {
   const legs = legsOf(id);
 
   const f: Flight = {
+    owner: params.owner,
     symbol,
     volume: params.volume || 0.01,
     count: Math.max(1, params.count || 1),
@@ -473,7 +489,7 @@ export async function startTestFlight(params: {
 
 /** Start several symbols at once. Partial failure is reported, not thrown. */
 export async function startTestFlights(params: {
-  id: string; symbols: string[]; volume: number; count: number; intervalMs: number; comment?: string;
+  owner: string; id: string; symbols: string[]; volume: number; count: number; intervalMs: number; comment?: string;
   slAtrMult?: number; tpAtrMult?: number;
 }) {
   const seen = new Set<string>();
@@ -581,9 +597,18 @@ export async function resumeFlights(): Promise<void> {
       // flight object, so accept both rather than abandoning live positions.
       const list: any[] = Array.isArray(parsed?.flights) ? parsed.flights : (parsed?.symbol ? [parsed] : []);
       const legs = legsOf(id);
+      let dropped = 0;
       for (const c of list) {
         if (!c?.symbol || legs.has(c.symbol)) continue;
+        // Saved before robots recorded their owner: there is no plan to check,
+        // so it does not restart. The member presses start again.
+        if (!c.owner) {
+          dropped += 1;
+          console.log(`[TestFlight:srv] ${id} ${c.symbol} NOT RESUMED, no owner saved`);
+          continue;
+        }
         const f: Flight = {
+          owner: c.owner,
           symbol: c.symbol,
           volume: c.volume || 0.01,
           count: Math.max(1, c.count || 1),
@@ -606,7 +631,8 @@ export async function resumeFlights(): Promise<void> {
         legs.set(f.symbol, f);
         console.log(`[TestFlight:srv] RESUME ${id} — ${f.symbol} x${f.count} every ${Math.round(f.intervalMs / 60000)}m (phase ${f.phase}, due in ${Math.round((f.nextActionAt - Date.now()) / 1000)}s)`);
       }
-      if (legs.size === 0) flights.delete(id);
+      if (legs.size === 0) { flights.delete(id); unpersist(id); }
+      else if (dropped) persist(id);
     }
     if (anyFlightActive()) { ensureKeepAlive(); ensureMaster(); }
   } catch (e: any) {
